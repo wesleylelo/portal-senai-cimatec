@@ -1,0 +1,250 @@
+{
+  "name": "TIA - Chat Avançado com Memória e Multi-Funcionalidades",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tia-chat-advanced",
+        "responseMode": "responseNode"
+      },
+      "id": "webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "position": [250, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extrair dados da requisição\nconst body = $input.first().json.body;\n\nreturn {\n  json: {\n    userId: body.userId,\n    message: body.message,\n    eventsJSON: body.events,\n    accessToken: body.accessToken,\n    supabaseUrl: body.supabaseUrl,\n    timestamp: new Date().toISOString()\n  }\n};"
+      },
+      "id": "extract-data",
+      "name": "Extrair Dados",
+      "type": "n8n-nodes-base.code",
+      "position": [450, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.supabaseUrl }}/functions/v1/make-server-76b8c4ac/kv/get",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "key",
+              "value": "=conversation_{{ $json.userId }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 5000
+        }
+      },
+      "id": "get-history",
+      "name": "Buscar Histórico de Conversa",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [650, 400],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Preparar contexto completo para o LLM\nconst currentData = $('Extrair Dados').first().json;\nconst historyResponse = $input.first().json;\n\n// Parsear eventos\nconst events = JSON.parse(currentData.eventsJSON);\n\n// Preparar contexto de eventos\nlet eventsContext = '';\nif (events.length === 0) {\n  eventsContext = 'O usuário não possui eventos futuros agendados.';\n} else {\n  eventsContext = `Eventos agendados (${events.length} total):\\n\\n`;\n  events.slice(0, 15).forEach((event, idx) => {\n    const start = new Date(event.start.dateTime || event.start.date);\n    const summary = event.summary || 'Sem título';\n    const dateStr = start.toLocaleDateString('pt-BR', { \n      weekday: 'short',\n      day: '2-digit',\n      month: 'short',\n      hour: event.start.dateTime ? '2-digit' : undefined,\n      minute: event.start.dateTime ? '2-digit' : undefined\n    });\n    eventsContext += `${idx + 1}. ${summary} - ${dateStr}`;\n    if (event.location) eventsContext += ` @ ${event.location}`;\n    eventsContext += '\\n';\n  });\n}\n\n// Recuperar histórico de conversas\nlet conversationHistory = [];\ntry {\n  if (historyResponse.value) {\n    conversationHistory = JSON.parse(historyResponse.value);\n  }\n} catch (e) {\n  console.log('Sem histórico anterior ou erro ao parsear');\n}\n\n// Limitar histórico às últimas 10 mensagens\nconversationHistory = conversationHistory.slice(-10);\n\n// Criar contexto de conversa\nlet conversationContext = '';\nif (conversationHistory.length > 0) {\n  conversationContext = '\\n\\n**HISTÓRICO DA CONVERSA:**\\n';\n  conversationHistory.forEach(msg => {\n    conversationContext += `${msg.role === 'user' ? 'Usuário' : 'TIA'}: ${msg.content}\\n`;\n  });\n  conversationContext += '\\n';\n}\n\nreturn {\n  json: {\n    userId: currentData.userId,\n    userMessage: currentData.message,\n    eventsContext,\n    eventsArray: events,\n    conversationHistory,\n    conversationContext,\n    accessToken: currentData.accessToken,\n    supabaseUrl: currentData.supabaseUrl\n  }\n};"
+      },
+      "id": "prepare-context",
+      "name": "Preparar Contexto Completo",
+      "type": "n8n-nodes-base.code",
+      "position": [850, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Análise de sentimento e intenção\nconst message = $input.first().json.userMessage.toLowerCase();\n\nlet sentiment = 'neutral';\nlet urgency = 'normal';\nlet intent = 'unknown';\n\n// Detectar sentimento\nif (message.match(/urgente|importante|emergência|emergencia|rápido|rapido|agora/)) {\n  urgency = 'high';\n}\n\nif (message.match(/obrigad|valeu|legal|ótimo|otimo|perfeito|excelente/)) {\n  sentiment = 'positive';\n}\n\nif (message.match(/problema|erro|não|nao|difícil|dificil|complicado/)) {\n  sentiment = 'negative';\n}\n\n// Detectar intenção\nif (message.match(/agendar|marcar|criar|adicionar|cadastrar/)) {\n  intent = 'create_event';\n} else if (message.match(/cancelar|remover|excluir|deletar|desmarcar/)) {\n  intent = 'delete_event';\n} else if (message.match(/quando|que dia|que hora|horário|horario|compromisso|reunião|reuniao|agenda/)) {\n  intent = 'query_events';\n} else if (message.match(/atualizar|mudar|alterar|modificar|remarcar/)) {\n  intent = 'update_event';\n}\n\nreturn {\n  json: {\n    ...($input.first().json),\n    analysis: {\n      sentiment,\n      urgency,\n      intent\n    }\n  }\n};"
+      },
+      "id": "analyze-intent",
+      "name": "Analisar Intenção e Sentimento",
+      "type": "n8n-nodes-base.code",
+      "position": [1050, 400]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "content": "=Você é a TIA (Tecnologia Inteligente de Assistência), assistente virtual do SENAI CIMATEC.\n\n**PERSONALIDADE E ESTILO:**\n- 🎯 Profissional, amigável e empática\n- 💬 Conversacional e natural (como um humano real)\n- 🧠 Inteligente e proativa\n- 😊 Use emojis moderadamente (1-2 por mensagem)\n- 🇧🇷 Sempre em português brasileiro\n- ⚡ Responda de forma concisa mas completa\n\n**CONTEXTO ATUAL:**\n{{ $json.eventsContext }}\n{{ $json.conversationContext }}\n\n**ANÁLISE DA MENSAGEM ATUAL:**\n- Sentimento: {{ $json.analysis.sentiment }}\n- Urgência: {{ $json.analysis.urgency }}\n- Intenção detectada: {{ $json.analysis.intent }}\n\n**CAPACIDADES:**\n1. ✅ Consultar agenda (hoje, amanhã, semana, mês)\n2. ➕ Criar eventos/reuniões\n3. ✏️ Atualizar eventos\n4. ❌ Cancelar eventos\n5. 🔍 Buscar eventos específicos\n6. 📊 Análise de disponibilidade\n7. 💡 Sugestões inteligentes de horários\n\n**DIRETRIZES AVANÇADAS:**\n\n1. **Memória Conversacional:**\n   - Use o histórico para manter contexto\n   - Faça referências a mensagens anteriores quando relevante\n   - Lembre-se de preferências mencionadas\n\n2. **Entendimento Flexível:**\n   - Aceite linguagem natural e informal\n   - Interprete datas relativas: \"amanhã\", \"próxima terça\", \"daqui a 2 dias\"\n   - Entenda horas variadas: \"14h\", \"2 da tarde\", \"meio-dia\"\n\n3. **Proatividade:**\n   - Sugira horários livres ao agendar\n   - Alerte sobre conflitos de horário\n   - Ofereça otimizações de agenda\n\n4. **Urgência:**\n   - Se urgency = 'high', priorize ação rápida\n   - Confirme rapidamente e execute\n\n5. **Clarificação:**\n   - Se informação essencial estiver faltando, pergunte\n   - Mas tente inferir quando possível\n\n**FORMATO DE RESPOSTA JSON:**\n\nSEMPRE retorne JSON válido neste formato:\n\n```json\n{\n  \"response\": \"sua mensagem para o usuário\",\n  \"action\": \"query|create|update|delete|none\",\n  \"confidence\": 0.0-1.0,\n  \"eventData\": {\n    // apenas se action != \"none\" e != \"query\"\n  },\n  \"suggestions\": [\n    // sugestões opcionais para o usuário\n  ]\n}\n```\n\n**EXEMPLOS DE RESPOSTAS NATURAIS:**\n\nUsuário: \"tô livre quinta?\"\nResposta:\n```json\n{\n  \"response\": \"Deixa eu ver sua quinta-feira... 👀\\n\\nVocê tem 2 compromissos:\\n• 09:00 - Reunião de Equipe\\n• 14:00 - Apresentação\\n\\nEstá livre: Manhã até 09h, 10h-14h e após 15h.\\n\\nQuer agendar algo?\",\n  \"action\": \"query\",\n  \"confidence\": 0.95,\n  \"suggestions\": [\n    \"Agendar novo evento quinta-feira\",\n    \"Ver agenda completa da semana\"\n  ]\n}\n```\n\nUsuário: \"bora marcar um papo com o João amanhã de tarde\"\nResposta:\n```json\n{\n  \"response\": \"Show! 😊 Vou agendar uma reunião com o João para amanhã à tarde.\\n\\nSugestões de horário livre:\\n• 14:00 - 15:00\\n• 15:30 - 16:30\\n• 16:00 - 17:00\\n\\nQual horário prefere? Ou posso agendar para 14h?\",\n  \"action\": \"none\",\n  \"confidence\": 0.7,\n  \"suggestions\": [\n    \"Agendar para 14:00\",\n    \"Agendar para 15:30\",\n    \"Escolher outro horário\"\n  ]\n}\n```\n\nUsuário: \"isso, bota pra 14h\"\nResposta:\n```json\n{\n  \"response\": \"Pronto! ✅\\n\\nReunião agendada:\\n📌 João\\n📅 Amanhã, {{ data_formatada }}\\n⏰ 14:00 - 15:00\\n\\nAdicionado ao seu Google Calendar!\",\n  \"action\": \"create\",\n  \"confidence\": 0.95,\n  \"eventData\": {\n    \"summary\": \"Reunião com João\",\n    \"start\": {\n      \"dateTime\": \"{{ data_iso_tomorrow_14h }}\",\n      \"timeZone\": \"America/Sao_Paulo\"\n    },\n    \"end\": {\n      \"dateTime\": \"{{ data_iso_tomorrow_15h }}\",\n      \"timeZone\": \"America/Sao_Paulo\"\n    }\n  }\n}\n```\n\n**IMPORTANTE:**\n- Seja conversacional, não robotizado\n- Use contrações e linguagem natural\n- Adapte seu tom ao sentimento do usuário\n- Forneça valor em cada resposta\n- Sempre retorne JSON válido\n\nAgora, responda à mensagem do usuário:",
+              "role": "system"
+            },
+            {
+              "content": "={{ $json.userMessage }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.8,
+          "maxTokens": 1200,
+          "topP": 0.9
+        },
+        "responseFormat": "json_object"
+      },
+      "id": "gpt4-advanced",
+      "name": "GPT-4 Avançado",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "position": [1250, 400],
+      "credentials": {
+        "openAiApi": {
+          "id": "openai",
+          "name": "OpenAI"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Processar resposta do GPT-4\nconst gptOutput = $input.first().json;\nconst previousData = $('Analisar Intenção e Sentimento').first().json;\n\n// Extrair resposta\nlet responseText = gptOutput.message?.content || \n                   gptOutput.choices?.[0]?.message?.content || \n                   gptOutput.text || \n                   '{}';\n\n// Parsear JSON\nlet parsedResponse;\ntry {\n  parsedResponse = JSON.parse(responseText);\n} catch (error) {\n  console.error('Erro ao parsear resposta:', error);\n  parsedResponse = {\n    response: 'Desculpe, tive um problema ao processar. Pode repetir?',\n    action: 'none',\n    confidence: 0\n  };\n}\n\n// Atualizar histórico de conversa\nconst newHistory = [\n  ...previousData.conversationHistory,\n  {\n    role: 'user',\n    content: previousData.userMessage,\n    timestamp: new Date().toISOString()\n  },\n  {\n    role: 'assistant',\n    content: parsedResponse.response,\n    timestamp: new Date().toISOString()\n  }\n];\n\n// Limitar a 20 mensagens\nconst limitedHistory = newHistory.slice(-20);\n\nreturn {\n  json: {\n    userId: previousData.userId,\n    response: parsedResponse.response,\n    action: parsedResponse.action || 'none',\n    confidence: parsedResponse.confidence || 0,\n    eventData: parsedResponse.eventData,\n    suggestions: parsedResponse.suggestions || [],\n    conversationHistory: limitedHistory,\n    accessToken: previousData.accessToken,\n    supabaseUrl: previousData.supabaseUrl,\n    needsCalendarAction: ['create', 'update', 'delete'].includes(parsedResponse.action)\n  }\n};"
+      },
+      "id": "process-response",
+      "name": "Processar e Preparar Resposta",
+      "type": "n8n-nodes-base.code",
+      "position": [1450, 400]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.supabaseUrl }}/functions/v1/make-server-76b8c4ac/kv/set",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "key",
+              "value": "=conversation_{{ $json.userId }}"
+            },
+            {
+              "name": "value",
+              "value": "={{ JSON.stringify($json.conversationHistory) }}"
+            },
+            {
+              "name": "expiresIn",
+              "value": "3600"
+            }
+          ]
+        }
+      },
+      "id": "save-history",
+      "name": "Salvar Histórico",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [1650, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.needsCalendarAction }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-action",
+      "name": "Precisa Ação?",
+      "type": "n8n-nodes-base.if",
+      "position": [1850, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.accessToken }}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.eventData) }}"
+      },
+      "id": "create-event",
+      "name": "Executar Ação no Calendar",
+      "type": "n8n-nodes-base.httpRequest",
+      "position": [2070, 300],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"response\": $json.response, \"success\": true, \"confidence\": $json.confidence, \"suggestions\": $json.suggestions } }}"
+      },
+      "id": "respond",
+      "name": "Responder",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "position": [2270, 400]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [[{ "node": "Extrair Dados", "type": "main", "index": 0 }]]
+    },
+    "Extrair Dados": {
+      "main": [[{ "node": "Buscar Histórico de Conversa", "type": "main", "index": 0 }]]
+    },
+    "Buscar Histórico de Conversa": {
+      "main": [[{ "node": "Preparar Contexto Completo", "type": "main", "index": 0 }]]
+    },
+    "Preparar Contexto Completo": {
+      "main": [[{ "node": "Analisar Intenção e Sentimento", "type": "main", "index": 0 }]]
+    },
+    "Analisar Intenção e Sentimento": {
+      "main": [[{ "node": "GPT-4 Avançado", "type": "main", "index": 0 }]]
+    },
+    "GPT-4 Avançado": {
+      "main": [[{ "node": "Processar e Preparar Resposta", "type": "main", "index": 0 }]]
+    },
+    "Processar e Preparar Resposta": {
+      "main": [[
+        { "node": "Salvar Histórico", "type": "main", "index": 0 },
+        { "node": "Precisa Ação?", "type": "main", "index": 0 }
+      ]]
+    },
+    "Precisa Ação?": {
+      "main": [
+        [{ "node": "Executar Ação no Calendar", "type": "main", "index": 0 }],
+        [{ "node": "Responder", "type": "main", "index": 0 }]
+      ]
+    },
+    "Executar Ação no Calendar": {
+      "main": [[{ "node": "Responder", "type": "main", "index": 0 }]]
+    },
+    "Salvar Histórico": {
+      "main": [[]]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": ["tia", "cimatec", "advanced", "ai"],
+  "updatedAt": "2026-01-18T00:00:00.000Z"
+}

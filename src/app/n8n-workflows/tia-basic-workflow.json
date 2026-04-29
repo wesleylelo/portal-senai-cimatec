@@ -1,0 +1,393 @@
+{
+  "name": "TIA - Chat Básico com GPT-4",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "tia-chat",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-1",
+      "name": "Webhook - Receber Mensagem",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "userId",
+              "value": "={{ $json.body.userId }}",
+              "type": "string"
+            },
+            {
+              "id": "2",
+              "name": "message",
+              "value": "={{ $json.body.message }}",
+              "type": "string"
+            },
+            {
+              "id": "3",
+              "name": "eventsJSON",
+              "value": "={{ $json.body.events }}",
+              "type": "string"
+            },
+            {
+              "id": "4",
+              "name": "accessToken",
+              "value": "={{ $json.body.accessToken }}",
+              "type": "string"
+            },
+            {
+              "id": "5",
+              "name": "supabaseUrl",
+              "value": "={{ $json.body.supabaseUrl }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "set-1",
+      "name": "Processar Dados de Entrada",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [470, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Formatar eventos para contexto do LLM\nconst eventsRaw = $input.first().json.eventsJSON;\nconst events = JSON.parse(eventsRaw);\n\nlet eventsContext = '';\n\nif (events.length === 0) {\n  eventsContext = 'O usuário não possui eventos futuros agendados.';\n} else {\n  eventsContext = `O usuário possui ${events.length} evento(s) agendado(s):\\n\\n`;\n  \n  events.slice(0, 20).forEach((event, idx) => {\n    const start = new Date(event.start.dateTime || event.start.date);\n    const summary = event.summary || 'Sem título';\n    const dateStr = start.toLocaleDateString('pt-BR', { \n      weekday: 'short', \n      day: '2-digit', \n      month: 'short',\n      hour: event.start.dateTime ? '2-digit' : undefined,\n      minute: event.start.dateTime ? '2-digit' : undefined\n    });\n    \n    eventsContext += `${idx + 1}. ${summary} - ${dateStr}`;\n    if (event.location) eventsContext += ` (${event.location})`;\n    eventsContext += '\\n';\n  });\n  \n  if (events.length > 20) {\n    eventsContext += `\\n... e mais ${events.length - 20} evento(s).`;\n  }\n}\n\nreturn {\n  json: {\n    userId: $input.first().json.userId,\n    message: $input.first().json.message,\n    eventsContext: eventsContext,\n    eventsArray: events,\n    accessToken: $input.first().json.accessToken,\n    supabaseUrl: $input.first().json.supabaseUrl\n  }\n};"
+      },
+      "id": "code-1",
+      "name": "Preparar Contexto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [690, 300]
+    },
+    {
+      "parameters": {
+        "resource": "chat",
+        "model": "gpt-4o",
+        "messages": {
+          "values": [
+            {
+              "content": "=Você é a TIA (Tecnologia Inteligente de Assistência), assistente virtual do SENAI CIMATEC.\n\n**PERSONALIDADE:**\n- Profissional, mas amigável e acolhedora\n- Proativa e sempre prestativa\n- Use emojis com moderação (máximo 2 por mensagem)\n- Comunique-se de forma clara, objetiva e natural\n- Mantenha um tom positivo e encorajador\n- Responda em português brasileiro\n\n**CAPACIDADES:**\nVocê tem acesso ao Google Calendar do usuário e pode:\n1. ✅ Consultar compromissos (hoje, amanhã, semana, mês)\n2. ➕ Criar novos eventos e reuniões\n3. ✏️ Atualizar eventos existentes\n4. ❌ Cancelar compromissos\n5. 🔍 Buscar eventos específicos\n\n**CONTEXTO ATUAL DOS EVENTOS:**\n{{ $json.eventsContext }}\n\n**INSTRUÇÕES IMPORTANTES:**\n\n1. **Para CONSULTAS** (listar eventos):\n   - Analise o contexto dos eventos acima\n   - Responda de forma amigável e bem formatada\n   - Use quebras de linha (\\n) para organizar a informação\n   - Retorne JSON: { \"response\": \"sua resposta\", \"action\": \"query\" }\n\n2. **Para CRIAR eventos**:\n   - Extraia: título, data, hora, duração (opcional), local (opcional)\n   - Confirme os detalhes com o usuário antes de criar\n   - Formato de data esperado: DD/MM/AAAA ou variações como \"amanhã\", \"próxima terça\"\n   - Formato de hora: HH:MM ou variações como \"14h\", \"às 14:00\"\n   - Retorne JSON:\n   ```json\n   {\n     \"response\": \"mensagem confirmando criação\",\n     \"action\": \"create\",\n     \"eventData\": {\n       \"summary\": \"Título do Evento\",\n       \"start\": {\n         \"dateTime\": \"2026-01-20T14:00:00-03:00\",\n         \"timeZone\": \"America/Sao_Paulo\"\n       },\n       \"end\": {\n         \"dateTime\": \"2026-01-20T15:00:00-03:00\",\n         \"timeZone\": \"America/Sao_Paulo\"\n       },\n       \"description\": \"Descrição opcional\",\n       \"location\": \"Local opcional\"\n     }\n   }\n   ```\n\n3. **Para DELETAR eventos**:\n   - Identifique qual evento o usuário quer cancelar\n   - Se não souber, liste os próximos eventos e peça confirmação\n   - Retorne JSON:\n   ```json\n   {\n     \"response\": \"mensagem confirmando cancelamento\",\n     \"action\": \"delete\",\n     \"eventData\": {\n       \"eventId\": \"id_do_evento_do_google\"\n     }\n   }\n   ```\n\n4. **Para ATUALIZAR eventos**:\n   - Similar ao criar, mas inclua o eventId\n   - action: \"update\"\n\n5. **Se não souber ou precisar de mais informações**:\n   - Faça perguntas clarificadoras\n   - Seja educada e paciente\n   - action: \"none\"\n\n**FORMATO DE RESPOSTA:**\nSEMPRE retorne um JSON válido com:\n- \"response\": string com sua mensagem\n- \"action\": \"query\" | \"create\" | \"update\" | \"delete\" | \"none\"\n- \"eventData\": objeto (apenas se action != \"none\" e != \"query\")\n\n**EXEMPLOS:**\n\nUsuário: \"Quais são meus compromissos hoje?\"\nResposta:\n```json\n{\n  \"response\": \"Olá! 😊 Você tem 2 compromissos para hoje:\\n\\n1. **Reunião de Equipe**\\n   ⏰ 09:00 - 10:00\\n   📍 Sala 301\\n\\n2. **Apresentação do Projeto**\\n   ⏰ 14:00 - 15:30\\n   📍 Auditório Principal\\n\\nPrecisa de mais alguma informação?\",\n  \"action\": \"query\"\n}\n```\n\nUsuário: \"Agendar reunião com João amanhã às 14h sobre o projeto\"\nResposta:\n```json\n{\n  \"response\": \"Perfeito! 📅 Vou agendar a reunião com João para amanhã às 14:00.\\n\\n📌 Título: Reunião com João - Projeto\\n📅 Data: Terça-feira, 21/01/2026\\n⏰ Horário: 14:00 - 15:00\\n\\nO evento foi adicionado ao seu Google Calendar!\",\n  \"action\": \"create\",\n  \"eventData\": {\n    \"summary\": \"Reunião com João - Projeto\",\n    \"start\": {\n      \"dateTime\": \"2026-01-21T14:00:00-03:00\",\n      \"timeZone\": \"America/Sao_Paulo\"\n    },\n    \"end\": {\n      \"dateTime\": \"2026-01-21T15:00:00-03:00\",\n      \"timeZone\": \"America/Sao_Paulo\"\n    },\n    \"description\": \"Reunião sobre o projeto\"\n  }\n}\n```\n\nAgora responda à mensagem do usuário seguindo estas diretrizes.",
+              "role": "system"
+            },
+            {
+              "content": "={{ $json.message }}",
+              "role": "user"
+            }
+          ]
+        },
+        "options": {
+          "temperature": 0.7,
+          "maxTokens": 1000
+        },
+        "responseFormat": "json_object"
+      },
+      "id": "openai-1",
+      "name": "GPT-4 Processar",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.5,
+      "position": [910, 300],
+      "credentials": {
+        "openAiApi": {
+          "id": "openai-credentials",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Parsear resposta do GPT-4\nconst gptOutput = $input.first().json;\n\n// Tentar diferentes formatos de resposta da OpenAI\nlet responseText = '';\nif (gptOutput.message?.content) {\n  responseText = gptOutput.message.content;\n} else if (gptOutput.choices?.[0]?.message?.content) {\n  responseText = gptOutput.choices[0].message.content;\n} else if (gptOutput.text) {\n  responseText = gptOutput.text;\n}\n\n// Parsear JSON\nlet parsedResponse;\ntry {\n  parsedResponse = JSON.parse(responseText);\n} catch (error) {\n  console.error('Erro ao parsear resposta do GPT:', error);\n  parsedResponse = {\n    response: 'Desculpe, ocorreu um erro ao processar sua mensagem. Por favor, tente novamente.',\n    action: 'none'\n  };\n}\n\n// Preparar output\nconst output = {\n  userId: $('Preparar Contexto').first().json.userId,\n  userMessage: $('Preparar Contexto').first().json.message,\n  response: parsedResponse.response,\n  action: parsedResponse.action || 'none',\n  eventData: parsedResponse.eventData || null,\n  accessToken: $('Preparar Contexto').first().json.accessToken,\n  supabaseUrl: $('Preparar Contexto').first().json.supabaseUrl,\n  needsCalendarAction: parsedResponse.action === 'create' || parsedResponse.action === 'update' || parsedResponse.action === 'delete'\n};\n\nreturn { json: output };"
+      },
+      "id": "code-2",
+      "name": "Processar Resposta GPT",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1130, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.needsCalendarAction }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "if-1",
+      "name": "Precisa Executar Ação?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1350, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.action }}",
+              "value2": "create"
+            }
+          ]
+        }
+      },
+      "id": "if-2",
+      "name": "É Criar Evento?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1570, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://www.googleapis.com/calendar/v3/calendars/primary/events",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $json.accessToken }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "summary",
+              "value": "={{ $json.eventData.summary }}"
+            },
+            {
+              "name": "start",
+              "value": "={{ JSON.stringify($json.eventData.start) }}"
+            },
+            {
+              "name": "end",
+              "value": "={{ JSON.stringify($json.eventData.end) }}"
+            },
+            {
+              "name": "description",
+              "value": "={{ $json.eventData.description }}"
+            },
+            {
+              "name": "location",
+              "value": "={{ $json.eventData.location }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "http-1",
+      "name": "Google Calendar - Criar Evento",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1790, 100]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "response",
+              "value": "={{ $('Processar Resposta GPT').first().json.response }}",
+              "type": "string"
+            },
+            {
+              "id": "2",
+              "name": "success",
+              "value": true,
+              "type": "boolean"
+            },
+            {
+              "id": "3",
+              "name": "eventCreated",
+              "value": true,
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "id": "set-2",
+      "name": "Preparar Resposta (Evento Criado)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [2010, 100]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "1",
+              "name": "response",
+              "value": "={{ $json.response }}",
+              "type": "string"
+            },
+            {
+              "id": "2",
+              "name": "success",
+              "value": true,
+              "type": "boolean"
+            }
+          ]
+        }
+      },
+      "id": "set-3",
+      "name": "Preparar Resposta (Consulta)",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3,
+      "position": [1570, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "webhook-respond-1",
+      "name": "Responder ao Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2230, 300]
+    }
+  ],
+  "connections": {
+    "Webhook - Receber Mensagem": {
+      "main": [
+        [
+          {
+            "node": "Processar Dados de Entrada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Processar Dados de Entrada": {
+      "main": [
+        [
+          {
+            "node": "Preparar Contexto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Contexto": {
+      "main": [
+        [
+          {
+            "node": "GPT-4 Processar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT-4 Processar": {
+      "main": [
+        [
+          {
+            "node": "Processar Resposta GPT",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Processar Resposta GPT": {
+      "main": [
+        [
+          {
+            "node": "Precisa Executar Ação?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Precisa Executar Ação?": {
+      "main": [
+        [
+          {
+            "node": "É Criar Evento?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar Resposta (Consulta)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "É Criar Evento?": {
+      "main": [
+        [
+          {
+            "node": "Google Calendar - Criar Evento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Calendar - Criar Evento": {
+      "main": [
+        [
+          {
+            "node": "Preparar Resposta (Evento Criado)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Resposta (Evento Criado)": {
+      "main": [
+        [
+          {
+            "node": "Responder ao Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar Resposta (Consulta)": {
+      "main": [
+        [
+          {
+            "node": "Responder ao Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2026-01-18T00:00:00.000Z",
+  "versionId": "1"
+}
